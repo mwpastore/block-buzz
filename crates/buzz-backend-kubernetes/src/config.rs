@@ -55,10 +55,12 @@ pub const WORKSPACE_PATH: &str = "/home/agent";
 /// (§Pod shape). Kubernetes' default 30s would SIGKILL the harness mid-drain.
 pub const TERMINATION_GRACE_SECONDS: i64 = 60;
 
-/// The only restart policy v1 ships. `OnFailure` is double-gated on the
-/// harness exit-code contract *and* a crash-loop classification row the state
-/// machine does not have (`:1121-1139`); until both land the provider refuses
-/// the combination rather than shipping against an undefended convention.
+/// The only restart policy this provider ships, for every lifetime.
+/// `OnFailure` stays double-gated upstream on the harness exit-code contract
+/// *and* a crash-loop classification row the state machine does not have
+/// (`:1121-1139`); rather than refuse `inactivity_seconds: 0` until both
+/// land (upstream's stance), this fork pairs the indefinite opt-in with
+/// `Never` too — see [`parse`] for the policy and its accepted cost.
 pub const RESTART_POLICY: &str = "Never";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +70,8 @@ pub struct ProviderConfig {
     pub namespace: String,
     pub image: ImageRef,
     pub resources: Resources,
-    /// `None` when `inactivity_seconds` was 0 — refused in v1, see [`parse`].
+    /// `None` when `inactivity_seconds` was 0 — no inactivity bound: the
+    /// reaper env is omitted entirely (§Auto-Stop).
     pub inactivity_seconds: Option<u64>,
     pub service_account: Option<String>,
     /// Mount the ServiceAccount token into the agent pod. Off by default —
@@ -172,23 +175,21 @@ pub fn parse(cfg: &serde_json::Value) -> Result<ProviderConfig, String> {
         memory_limit: optional_string(cfg, "memory_limit")?.unwrap_or(defaults.memory_limit),
     };
 
-    // `inactivity_seconds: 0` is a legal, blessed value in the spec (§Auto-Stop)
-    // meaning "no auto-stop" — but it selects `restartPolicy: OnFailure`, which
-    // §Pod shape forbids until the harness exit-code contract is pinned AND the
-    // state machine gains a crash-loop row. Refusing the *combination* is what
-    // the spec asks for; silently downgrading to `Never` would ship an
-    // indefinite agent that dies on its first crash.
+    // `inactivity_seconds: 0` is the spec's blessed "no auto-stop" opt-in
+    // (§Auto-Stop). Upstream refuses it because the spec maps indefinite
+    // lifetime to `restartPolicy: OnFailure`, gated on the harness exit-code
+    // contract. Fork policy: take the bound off and keep `Never` — the spec's
+    // own no-supervisor stance (I5's hand-launcher) realized in a pod. The
+    // cost is accepted, not hidden: an indefinite agent that dies by accident
+    // parks until the owner's next Start — the same owner-gated recovery
+    // every bounded agent already has; 0 removes only the guaranteed reap.
+    // Do not "restore" the refusal or map 0 to `OnFailure` here: the first
+    // re-imposes the 7200s wake problem, the second resurrects clean
+    // `!shutdown` exits while the exit-code contract stays unpinned.
     let inactivity_seconds = match optional_u64(cfg, "inactivity_seconds")? {
         None => Some(DEFAULT_INACTIVITY_SECONDS),
-        Some(0) => {
-            return Err(
-                "provider_config.inactivity_seconds: 0 (indefinite lifetime) is not \
-                 supported in this version: it requires restartPolicy OnFailure, \
-                 which is gated on the harness exit-code contract. Set a positive \
-                 number of seconds."
-                    .to_string(),
-            )
-        }
+        // No bound: `build_env` omits the reaper env entirely.
+        Some(0) => None,
         Some(n) => Some(n),
     };
 
@@ -260,7 +261,7 @@ pub fn config_schema() -> serde_json::Value {
             "inactivity_seconds": {
                 "type": "number",
                 "title": "Stop after inactivity (seconds)",
-                "description": "The agent exits after this long with no work, and can be started again at any time.",
+                "description": "The agent exits after this long with no work, and can be started again at any time. 0 disables the auto-stop: the agent runs until told to stop, and is only redeployed by a fresh Start if it crashes.",
                 "default": DEFAULT_INACTIVITY_SECONDS
             },
             "service_account": {
@@ -341,19 +342,18 @@ mod tests {
         );
     }
 
-    /// Indefinite lifetime selects `OnFailure`, which is gated. Refuse rather
-    /// than silently downgrade — a downgraded agent dies on its first crash
-    /// while the user believes they asked for indefinite.
+    /// Fork policy: 0 takes the inactivity bound off (`None` → no reaper env)
+    /// while `restartPolicy` stays `Never` — accepted cost: an accidental
+    /// death parks until the next Start. Upstream instead refuses 0 pending
+    /// its 0→`OnFailure` mapping; this pins the deliberate deviation.
     #[test]
-    fn refuses_indefinite_lifetime() {
+    fn zero_selects_no_inactivity_bound() {
         let mut cfg = minimal();
         cfg["inactivity_seconds"] = serde_json::json!(0);
-        let err = parse(&cfg).unwrap_err();
-        assert!(err.contains("inactivity_seconds"), "got: {err}");
-        assert!(
-            err.contains("OnFailure"),
-            "error should name the gate: {err}"
-        );
+        assert_eq!(parse(&cfg).unwrap().inactivity_seconds, None);
+        // The string form the schema-driven desktop form may send.
+        cfg["inactivity_seconds"] = serde_json::json!("0");
+        assert_eq!(parse(&cfg).unwrap().inactivity_seconds, None);
     }
 
     #[test]

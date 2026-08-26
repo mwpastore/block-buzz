@@ -154,7 +154,7 @@ pub struct AuthoritativeInputs<'a> {
     /// lifecycle correlator and the Secret generation are one identity.
     pub generation: &'a str,
     /// Resolved from `provider_config.inactivity_seconds`; `None` when the
-    /// indefinite opt-in was chosen (which this version refuses elsewhere).
+    /// indefinite opt-in (0) was chosen — the reaper env is omitted.
     pub inactivity_seconds: Option<u64>,
 }
 

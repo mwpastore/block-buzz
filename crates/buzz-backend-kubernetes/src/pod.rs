@@ -296,10 +296,10 @@ mod tests {
         }
     }
 
-    /// `Never` only. `OnFailure` is gated on the harness exit-code contract
-    /// *and* a crash-loop classification row (`:1121-1139`); the config layer
-    /// refuses `inactivity_seconds: 0` so this arm is unreachable, and the
-    /// assertion keeps it that way.
+    /// `Never` for every lifetime, indefinite included (fork policy — see
+    /// `config::parse`). `OnFailure` stays gated on the harness exit-code
+    /// contract *and* a crash-loop classification row (`:1121-1139`); the
+    /// assertion keeps a lifetime-dependent policy from creeping back in.
     #[test]
     fn restart_policy_is_never() {
         assert_eq!(spec(&pod()).restart_policy.as_deref(), Some("Never"));
