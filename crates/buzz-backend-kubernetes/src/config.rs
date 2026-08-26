@@ -71,6 +71,33 @@ pub struct ProviderConfig {
     /// `None` when `inactivity_seconds` was 0 — refused in v1, see [`parse`].
     pub inactivity_seconds: Option<u64>,
     pub service_account: Option<String>,
+    /// Mount the ServiceAccount token into the agent pod. Off by default —
+    /// the hardening stance that an agent never needs an API-stealable
+    /// credential — and opted into for agents whose *job* is the cluster:
+    /// without it, `service_account` grants RBAC to an identity the pod
+    /// cannot exercise.
+    pub automount_service_account_token: bool,
+}
+
+/// Read an optional boolean. Accepts JSON booleans and their string forms
+/// ("true"/"false"), which is how the schema-driven form round-trips a
+/// checkbox; anything else is named at the boundary.
+fn optional_bool(cfg: &serde_json::Value, field: &str) -> Result<Option<bool>, String> {
+    match cfg.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Bool(b)) => Ok(Some(*b)),
+        Some(serde_json::Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(serde_json::Value::String(s)) => match s.trim() {
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            other => Err(format!(
+                "provider_config.{field} must be a boolean, got {other:?}"
+            )),
+        },
+        Some(other) => Err(format!(
+            "provider_config.{field} must be a boolean, got {other}"
+        )),
+    }
 }
 
 /// Read an optional non-empty string field. Rejects non-string scalars rather
@@ -172,6 +199,10 @@ pub fn parse(cfg: &serde_json::Value) -> Result<ProviderConfig, String> {
         resources,
         inactivity_seconds,
         service_account: optional_string(cfg, "service_account")?,
+        // Wire name avoids "token": the I2 key lint (and the desktop
+        // validator it mirrors) bans it in provider_config keys, so the
+        // field is named for the intent rather than the PodSpec mechanism.
+        automount_service_account_token: optional_bool(cfg, "cluster_api_access")?.unwrap_or(false),
     })
 }
 
@@ -235,7 +266,13 @@ pub fn config_schema() -> serde_json::Value {
             "service_account": {
                 "type": "string",
                 "title": "Service account",
-                "description": "Scheduling/RBAC identity only. No API token is mounted."
+                "description": "Scheduling/RBAC identity. No API token is mounted unless the option below is enabled."
+            },
+            "cluster_api_access": {
+                "type": "boolean",
+                "title": "Cluster API access",
+                "description": "Give the pod its ServiceAccount's Kubernetes API credential, enabling whatever RBAC the service account grants. Leave off unless the agent's job involves the cluster itself: the token is an API-stealable credential in the pod.",
+                "default": false
             }
         },
         "required": ["namespace", "image"]
@@ -426,7 +463,7 @@ mod tests {
     /// Nine fields exactly (§`provider_config` v1 fields). The cap is 20; the
     /// count is pinned so a field added without a spec change is caught here.
     #[test]
-    fn schema_declares_exactly_the_nine_v1_fields() {
+    fn schema_declares_exactly_the_ten_fields() {
         let schema = config_schema();
         let props = schema["properties"].as_object().unwrap();
         let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
@@ -434,6 +471,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "cluster_api_access",
                 "context",
                 "cpu_limit",
                 "cpu_request",

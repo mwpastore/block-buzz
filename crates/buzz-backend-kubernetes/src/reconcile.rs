@@ -684,6 +684,7 @@ mod tests {
             resources: Resources::default(),
             inactivity_seconds: Some(7200),
             service_account: None,
+            automount_service_account_token: false,
         }
     }
 

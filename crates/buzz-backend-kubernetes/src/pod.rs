@@ -155,10 +155,12 @@ pub fn build_pod(
             termination_grace_period_seconds: Some(TERMINATION_GRACE_SECONDS),
             // The agent runs prompted, untrusted code while holding an nsec;
             // an ambient ServiceAccount token would be an API-stealable
-            // credential it never needs (§Pod shape hardening). Naming a
-            // service account selects a scheduling/RBAC identity and MUST NOT
-            // re-enable token mounting.
-            automount_service_account_token: Some(false),
+            // credential most agents never need (§Pod shape hardening).
+            // Naming a service account alone selects a scheduling/RBAC
+            // identity without re-enabling mounting; the explicit opt-in
+            // exists for agents whose job is the cluster itself, where the
+            // token is the point.
+            automount_service_account_token: Some(cfg.automount_service_account_token),
             service_account_name: cfg.service_account.clone(),
             security_context: Some(PodSecurityContext {
                 run_as_non_root: Some(true),
@@ -231,6 +233,21 @@ mod tests {
 
     /// Every hardening default from §Pod shape, asserted individually so a
     /// dropped one names itself.
+    /// The inverse of the hardening default: the explicit opt-in, and only
+    /// it, mounts the token.
+    #[test]
+    fn automount_opt_in_flips_exactly_that_flag() {
+        let mut cfg = provider_config();
+        cfg.automount_service_account_token = true;
+        let pod = build_pod(
+            &identity(),
+            &cfg,
+            "gen00001",
+            &intent_template(&cfg, ["BUZZ_RELAY_URL".to_string()]).fingerprint(),
+        );
+        assert_eq!(spec(&pod).automount_service_account_token, Some(true));
+    }
+
     #[test]
     fn hardening_defaults_are_all_present() {
         let pod = pod();
